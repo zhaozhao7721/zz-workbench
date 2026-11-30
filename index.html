@@ -144,6 +144,9 @@ img{display:block;max-width:100%}
 .vfoot{padding:14px 18px calc(18px + env(safe-area-inset-bottom));color:#fff;display:flex;gap:10px;align-items:center;justify-content:center;flex:none;flex-wrap:wrap}
 .vfoot .vb{width:46px;height:46px;border-radius:50%;background:rgba(255,255,255,.15);display:flex;align-items:center;justify-content:center;font-size:20px}
 .vfoot .vb.act{background:var(--btn)}
+.vfoot .vsavewrap{display:flex;flex-direction:column;align-items:center;gap:2px;margin:0 4px;cursor:pointer}
+.vfoot .vsavewrap .vb{background:linear-gradient(135deg,#F8BBD0,#D989A5);font-size:22px}
+.vfoot .vsavewrap span{font-size:10px;color:#f3d3dd;white-space:nowrap}
 .vfoot .vinfo{flex:1 1 100%;text-align:center;font-size:11px;color:#d9b8c4;max-height:60px;overflow:auto}
 
 /* 弹窗 */
@@ -389,6 +392,7 @@ img{display:block;max-width:100%}
   </div>
   <div class="vstage" id="vStage"><img id="vImg" src="" alt=""></div>
   <div class="vfoot">
+    <div class="vsavewrap" id="vSave"><div class="vb">⤓</div><span>保存到相册</span></div>
     <div class="vb" id="vInfo">ⓘ</div>
     <div class="vb" id="vLike">🤍</div>
     <div class="vb" id="vFav">🔖</div>
@@ -903,6 +907,33 @@ $('vLike').onclick=async()=>{
 };
 $('vFav').onclick=()=>favPicker([S.viewer.list[S.viewer.idx].id],()=>{ updateViewer(); renderPage(S.page); });
 
+/* 保存原图到手机相册 */
+async function saveImageToAlbum(im){
+  if(!im||!im.blob) return;
+  toast('正在准备图片…');
+  try{
+    const blob=im.blob;
+    const type=(blob.type&&blob.type.startsWith('image/'))?blob.type:'image/png';
+    const ext=type.split('/')[1].replace('jpeg','jpg').replace('svg+xml','svg');
+    const name=(im.name||'图片').replace(/[\\/:*?"<>|]/g,'_')+'.'+ext;
+    const file=new File([blob],name,{type});
+    // 优先调起系统分享面板（内含"保存到相册/保存图片"选项）
+    if(navigator.canShare && navigator.share && navigator.canShare({files:[file]})){
+      try{
+        await navigator.share({files:[file],title:im.name||'图片'});
+        toast('已调起分享，选择「保存图片」即可存入相册'); return;
+      }catch(e){ if(e&&e.name==='AbortError') return; /* 取消则结束 */ }
+    }
+    // 降级：直接下载（部分浏览器会存入"下载"文件夹，可在相册/文件中找到）
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download=name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),4000);
+    toast('已下载到「下载」文件夹，请到相册/文件中查看');
+  }catch(e){ console.error(e); toast('保存失败：'+e.message); }
+}
+$('vSave').onclick=()=>{ const im=S.viewer.list[S.viewer.idx]; if(im) saveImageToAlbum(im); };
+
 /* 预览滑动 */
 let vTouchX=null, vTouchY=null;
 $('vStage').addEventListener('touchstart',e=>{ vTouchX=e.touches[0].clientX; vTouchY=e.touches[0].clientY; },{passive:true});
@@ -942,7 +973,10 @@ function imageEditor(im, onDone){
         if(isBt){
           im.beauty={ name:$('btName').value, author:$('btAuthor').value, version:$('btVer').value, install:$('btInstall').value, other:$('btOther').value };
         }
-        await IDB.put('images',im); await loadAll(); closeSheet(); onDone&&onDone(); toast('已保存');
+        // 趁用户点击手势，立刻触发保存到相册（系统分享必须在手势内调用）
+        const albumSave=saveImageToAlbum(im);
+        await IDB.put('images',im); await loadAll(); closeSheet(); onDone&&onDone();
+        await albumSave;
       };
       $('delImg').onclick=()=>confirmBox('删除图片',`确定删除「${esc(im.name)}」吗？<br>此操作不可恢复（如有收藏/灵感板引用将一并移除）。`,async()=>{
         await IDB.del('images',im.id);
