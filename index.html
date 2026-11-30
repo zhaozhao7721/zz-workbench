@@ -191,6 +191,9 @@ img{display:block;max-width:100%}
 .chip .cico{display:inline-block;width:15px;height:15px;vertical-align:-3px;margin-right:3px;
   background-image:var(--img-flower);background-size:contain;background-repeat:no-repeat;background-position:center}
 .chip.on .cico{filter:brightness(0) invert(1)}
+/* 调整顺序开关按钮 */
+.chip[data-sort]{border-style:dashed;color:var(--btn)}
+.chip[data-sort].on{border-style:solid;background:var(--btn);color:#fff;border-color:var(--btn)}
 /* 空状态图标 */
 .empty .em{font-size:0}
 .empty .em.imgico{display:inline-block;width:72px;height:72px;margin:0 auto 10px;
@@ -600,7 +603,7 @@ function scrollPos(){ return window.scrollY; }
 function go(page, ctx={}, fromHistory=false){
   // 记录当前页面滚动位置
   if(S.page && !fromHistory) historyStack.push({page:S.page,ctx:S.ctx,scroll:scrollPos()});
-  S.page=page; S.ctx=ctx; S.multi=false; S.selected.clear();
+  S.page=page; S.ctx=ctx; S.multi=false; S.selected.clear(); S.ctx.sortMode=false;
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   $('page-'+page).classList.add('active');
   // 顶部栏
@@ -862,7 +865,11 @@ function bindGridCells(gridEl, imgs, opts={}){
         el.classList.remove('drag-armed','dragging');
         removeMv();
         if(dragging){ dragging=false; await persistOrder(); return; }
-        if(armed && !moved){ armed=false; enterMulti(id); }
+        if(armed && !moved){
+          armed=false;
+          if(sortable) toast('按住并拖动图片即可调整顺序');
+          else enterMulti(id);
+        }
       };
       const removeMv=()=>{
         document.removeEventListener('touchmove',mv); document.removeEventListener('mousemove',mv);
@@ -891,11 +898,21 @@ function renderCategory(){
   if(filter==='liked') imgs=imgs.filter(i=>i.liked);
   if(filter==='fav') imgs=imgs.filter(i=>S.favorites.some(f=>f.imageId===i.id));
   const chips=[['all','全部'],['liked','<i class="cico"></i>喜欢'],['fav','<i class="cico"></i>已收藏']];
-  $('catChips').innerHTML=chips.map(c=>`<div class="chip ${filter===c[0]?'on':''}" data-f="${c[0]}">${c[1]}</div>`).join('');
-  $('catChips').querySelectorAll('.chip').forEach(ch=>ch.onclick=()=>{
+  const sortMode=!!S.ctx.sortMode;
+  let chipsHtml=chips.map(c=>`<div class="chip ${filter===c[0]?'on':''}" data-f="${c[0]}">${c[1]}</div>`).join('');
+  chipsHtml+=`<div class="chip sort-chip ${sortMode?'on':''}" data-sort="1">${sortMode?'✓ 完成排序':'⇅ 调整顺序'}</div>`;
+  $('catChips').innerHTML=chipsHtml;
+  $('catChips').querySelectorAll('.chip[data-f]').forEach(ch=>ch.onclick=()=>{
+    if(S.ctx.sortMode){ toast('请先完成排序'); return; }
     S.ctx.filter=ch.dataset.f; renderCategory(); window.scrollTo(0,0);
   });
-  renderGrid($('catGrid'),imgs,{sortable:(filter==='all')});
+  $('catChips').querySelector('.chip[data-sort]').onclick=()=>{
+    S.ctx.sortMode=!S.ctx.sortMode;
+    if(S.ctx.sortMode){ S.ctx.filter='all'; toast('长按图片拖动即可调整顺序'); }
+    else toast('顺序已保存');
+    renderCategory();
+  };
+  renderGrid($('catGrid'),imgs,{sortable:sortMode});
 }
 
 /* ===================== 大图预览 ===================== */
