@@ -117,6 +117,10 @@ img{display:block;max-width:100%}
 .grid4.multi .cell .chk{display:flex}
 .grid4 .cell.sel .chk{background:var(--btn);border-color:var(--btn)}
 .grid4 .cell.sel{outline:3px solid var(--btn);outline-offset:-3px}
+.grid4 .cell.swap-pick{outline:3px solid #fff;outline-offset:-6px;z-index:5;transform:scale(1.06);
+  box-shadow:0 0 0 6px var(--btn),0 8px 20px rgba(120,60,80,.35)}
+.grid4 .cell.swap-pick::after{content:'✓';position:absolute;inset:0;background:rgba(216,137,165,.32);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-size:30px;font-weight:700}
 .grid4 .cell.drag-armed{outline:3px dashed var(--btn);outline-offset:-3px;transform:scale(1.04);z-index:5}
 .grid4 .cell.dragging{outline:3px solid var(--btn);outline-offset:-3px;transform:scale(1.12);z-index:10;
   box-shadow:0 10px 26px rgba(120,60,80,.35);opacity:.9;pointer-events:none}
@@ -603,7 +607,7 @@ function scrollPos(){ return window.scrollY; }
 function go(page, ctx={}, fromHistory=false){
   // 记录当前页面滚动位置
   if(S.page && !fromHistory) historyStack.push({page:S.page,ctx:S.ctx,scroll:scrollPos()});
-  S.page=page; S.ctx=ctx; S.multi=false; S.selected.clear(); S.ctx.sortMode=false;
+  S.page=page; S.ctx=ctx; S.multi=false; S.selected.clear(); S.ctx.sortMode=false; S.ctx.swapPick=null;
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   $('page-'+page).classList.add('active');
   // 顶部栏
@@ -801,7 +805,8 @@ function renderGrid(gridEl, imgs, opts={}){
     if(im.liked) flags+='💗';
     const isFav=S.favorites.some(f=>f.imageId===im.id);
     if(isFav) flags+='🔖';
-    return `<div class="cell ${S.selected.has(im.id)?'sel':''}" data-img="${im.id}">
+    const pickCls=(opts.sortable && S.ctx.swapPick===im.id)?' swap-pick':'';
+    return `<div class="cell ${S.selected.has(im.id)?'sel':''}${pickCls}" data-img="${im.id}">
       <img src="${src}" alt="${esc(im.name)}" loading="lazy">
       <div class="chk">✓</div>
       ${flags?`<div class="flag">${flags}</div>`:''}
@@ -810,66 +815,61 @@ function renderGrid(gridEl, imgs, opts={}){
   bindGridCells(gridEl, imgs, opts);
 }
 
-/* 长按多选 / 长按拖动排序 / 点击预览 */
+/* 点击两张图片交换位置（排序模式） */
+async function pickSwap(id){
+  const first=S.ctx.swapPick;
+  if(!first){
+    S.ctx.swapPick=id;
+    renderCategory();
+    toast('已选中，再点击另一张图片交换位置');
+    return;
+  }
+  if(first===id){
+    S.ctx.swapPick=null;
+    renderCategory();
+    toast('已取消选择');
+    return;
+  }
+  const a=S.images.find(i=>i.id===first);
+  const b=S.images.find(i=>i.id===id);
+  if(a&&b){
+    const t=a.order; a.order=b.order; b.order=t;
+    await IDB.bulkPut('images',[a,b]);
+  }
+  S.ctx.swapPick=null;
+  renderCategory();
+  toast('已交换位置');
+}
+
+/* 长按多选 / 点击预览（排序模式下点击交换） */
 function bindGridCells(gridEl, imgs, opts={}){
   const sortable=!!opts.sortable;
   gridEl.querySelectorAll('.cell').forEach(el=>{
     const id=el.dataset.img;
-    let timer=null, moved=false, longFired=false, armed=false, dragging=false;
+    // 排序模式：点击选中/交换，不走长按与预览
+    if(sortable){
+      el.onclick=()=>pickSwap(id);
+      return;
+    }
+    let timer=null, moved=false, longFired=false, armed=false;
     let sx=0, sy=0;
     const pt=e=>e.touches?e.touches[0]:e;
-    // 松手时按 DOM 顺序回写 order
-    const persistOrder=async()=>{
-      const order=[...gridEl.querySelectorAll('.cell')].map(c=>c.dataset.img);
-      const map={}; order.forEach((imgId,idx)=>map[imgId]=idx);
-      const changed=S.images.filter(im=>map[im.id]!==undefined && im.order!==map[im.id])
-        .map(im=>({...im,order:map[im.id]}));
-      if(changed.length){ await IDB.bulkPut('images',changed); changed.forEach(c=>{const t=S.images.find(x=>x.id===c.id);if(t)t.order=c.order;}); }
-      toast('顺序已保存');
-    };
     const start=e=>{
-      longFired=false; moved=false; armed=false; dragging=false;
+      longFired=false; moved=false; armed=false;
       const p=pt(e); sx=p.clientX; sy=p.clientY;
-      // 500ms 后：进入"就绪"状态（此时不动=多选，移动=排序）
-      timer=setTimeout(()=>{
-        longFired=true; armed=true;
-        if(sortable) el.classList.add('drag-armed');
-      },500);
+      timer=setTimeout(()=>{ longFired=true; armed=true; },500);
       const mv=ev=>{
         const p2=pt(ev);
         const dx=p2.clientX-sx, dy=p2.clientY-sy;
-        // 长按前就大幅移动：视为滚动，取消长按
         if(!longFired){
           if(Math.abs(dx)>10||Math.abs(dy)>10){ moved=true; clearTimeout(timer); }
           return;
         }
-        if(!sortable) return;
-        if(ev.cancelable) ev.preventDefault();
-        if(!dragging && (Math.abs(dx)>8||Math.abs(dy)>8)){
-          dragging=true; armed=false;
-          el.classList.remove('drag-armed'); el.classList.add('dragging');
-        }
-        if(dragging){
-          // 找到手指下方的目标 cell，交换位置
-          const under=document.elementFromPoint(p2.clientX,p2.clientY);
-          const target=under&&under.closest?under.closest('.cell'):null;
-          if(target && target!==el && target.parentElement===gridEl){
-            const rect=target.getBoundingClientRect();
-            const insertAfter=p2.clientX>rect.left+rect.width/2;
-            gridEl.insertBefore(el, insertAfter?target.nextSibling:target);
-          }
-        }
       };
-      const up=async()=>{
+      const up=()=>{
         clearTimeout(timer);
-        el.classList.remove('drag-armed','dragging');
         removeMv();
-        if(dragging){ dragging=false; await persistOrder(); return; }
-        if(armed && !moved){
-          armed=false;
-          if(sortable) toast('按住并拖动图片即可调整顺序');
-          else enterMulti(id);
-        }
+        if(armed && !moved){ armed=false; enterMulti(id); }
       };
       const removeMv=()=>{
         document.removeEventListener('touchmove',mv); document.removeEventListener('mousemove',mv);
@@ -881,7 +881,7 @@ function bindGridCells(gridEl, imgs, opts={}){
     el.addEventListener('touchstart',start,{passive:true});
     el.addEventListener('mousedown',start);
     el.onclick=()=>{
-      if(longFired||dragging||moved){ longFired=false; moved=false; dragging=false; return; }
+      if(longFired||moved){ longFired=false; moved=false; return; }
       if(S.multi){ toggleSelect(id,gridEl,imgs); return; }
       openViewer(imgs, imgs.findIndex(i=>i.id===id));
     };
@@ -908,10 +908,13 @@ function renderCategory(){
   });
   $('catChips').querySelector('.chip[data-sort]').onclick=()=>{
     S.ctx.sortMode=!S.ctx.sortMode;
-    if(S.ctx.sortMode){ S.ctx.filter='all'; toast('长按图片拖动即可调整顺序'); }
+    S.ctx.swapPick=null;
+    if(S.ctx.sortMode){ S.ctx.filter='all'; toast('点击两张图片交换位置'); }
     else toast('顺序已保存');
     renderCategory();
   };
+  // 分类页始终按自定义顺序展示，交换后即使在非排序模式也保持一致
+  imgs=[...imgs].sort((a,b)=>(a.order??0)-(b.order??0)||(a.uploadTime||0)-(b.uploadTime||0));
   renderGrid($('catGrid'),imgs,{sortable:sortMode});
 }
 
